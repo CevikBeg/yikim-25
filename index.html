@@ -1,0 +1,333 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no" />
+<title>YIKIM 25 — v14.1</title>
+<style>
+  html,body{height:100%;margin:0;background:#000;display:flex;flex-direction:column;justify-content:center;align-items:center}
+  canvas{image-rendering:pixelated;image-rendering:crisp-edges;background:#a9b48b;width:min(95vw,800px);height:auto;aspect-ratio:84/48}
+
+  .pad{position:fixed;left:0;right:0;bottom:8px;display:flex;gap:12px;justify-content:center;align-items:flex-end;pointer-events:auto;flex-wrap:wrap}
+  .dpad{display:grid;grid-template-columns:repeat(3,56px);grid-template-rows:repeat(3,56px);gap:8px;align-items:center;justify-items:center}
+  .dpad>.sp{visibility:hidden}
+  .act{display:grid;grid-template-columns:repeat(2,110px);gap:8px;align-content:end}
+  .btn{user-select:none;-webkit-user-select:none;background:#2b2b2b;color:#eee;border:1px solid #444;border-radius:12px;display:flex;align-items:center;justify-content:center;font-weight:700;height:56px;min-width:56px;padding:0 14px;box-shadow:0 3px 0 #111}
+  .btn:active{transform:translateY(2px)}
+  @media (max-width:420px){
+    .dpad{grid-template-columns:repeat(3,48px);grid-template-rows:repeat(3,48px);gap:6px}
+    .btn{height:48px;min-width:48px;padding:0 10px}
+    .act{grid-template-columns:repeat(2,96px);gap:6px}
+  }
+  @media (pointer: fine){ .pad{display:none;} }
+
+  #desktop-hint{color:#fff;font-size:14px;opacity:.85;margin-top:10px;font-family:monospace;white-space:pre}
+  @media (pointer: coarse){ #desktop-hint{display:none;} }
+</style>
+</head>
+<body>
+<canvas id="lcd" width="84" height="48"></canvas>
+<div id="desktop-hint">D: Duraklat  |  B: Başlat  |  R: Reset  |  E: Etkileşim</div>
+
+<div class="pad" id="pad">
+  <div class="dpad">
+    <div class="sp"></div>                 <div class="btn" data-k="ArrowUp">▲</div>    <div class="sp"></div>
+    <div class="btn" data-k="ArrowLeft">◄</div><div class="btn" data-k="ArrowDown">▼</div><div class="btn" data-k="ArrowRight">►</div>
+    <div class="sp"></div>                 <div class="sp"></div>                        <div class="sp"></div>
+  </div>
+  <div class="act">
+    <div class="btn" data-k="FIRE">ATEŞ</div>
+    <div class="btn" data-k="E">E</div>
+    <div class="btn" data-k="D">D</div>
+    <div class="btn" data-k="B">B</div>
+    <div class="btn" data-k="R">R</div>
+    <div class="sp"></div>
+  </div>
+</div>
+
+<script>
+/* Ses */
+let AC=null;
+function getAC(){ if(!AC){ AC=new (window.AudioContext||window.webkitAudioContext)(); } return AC; }
+function ensureAudio(){ try{ getAC().resume(); }catch(e){} }
+['pointerdown','touchstart','keydown'].forEach(evt=>addEventListener(evt,()=>ensureAudio(),{once:true}));
+function beep(f=440,d=0.1,v=0.45,type='square'){ try{
+  const ac=getAC(), t=ac.currentTime, o=ac.createOscillator(), g=ac.createGain();
+  o.type=type; o.frequency.value=f; o.connect(g); g.connect(ac.destination);
+  g.gain.setValueAtTime(v,t); g.gain.exponentialRampToValueAtTime(0.0001,t+d);
+  o.start(t); o.stop(t+d);
+}catch{}}
+
+/* Sabitler & Canvas */
+const W=84,H=48,FOV=Math.PI/3,MOVE=0.06,ROT=0.07;
+const BG="#a9b48b",BLACK="#000",WHITE="#fff";
+const cv=document.getElementById('lcd'),cx=cv.getContext('2d');
+const zbuf=new Float32Array(W);
+
+/* Font (I harfi düzeltildi) */
+const FONT={
+ '0':[0b0110,0b1001,0b1001,0b1001,0b0110],'1':[0b0010,0b0110,0b0010,0b0010,0b0111],
+ '2':[0b0110,0b1001,0b0010,0b0100,0b1111],'3':[0b1110,0b0001,0b0110,0b0001,0b1110],
+ '4':[0b1001,0b1001,0b1111,0b0001,0b0001],'5':[0b1111,0b1000,0b1110,0b0001,0b1110],
+ '6':[0b0111,0b1000,0b1110,0b1001,0b0110],'7':[0b1111,0b0001,0b0010,0b0100,0b0100],
+ '8':[0b0110,0b1001,0b0110,0b1001,0b0110],'9':[0b0110,0b1001,0b0111,0b0001,0b1110],
+ 'A':[0b0110,0b1001,0b1111,0b1001,0b1001],'B':[0b1110,0b1001,0b1110,0b1001,0b1110],
+ 'C':[0b0110,0b1001,0b1000,0b1001,0b0110],'D':[0b1110,0b1001,0b1001,0b1001,0b1110],
+ 'E':[0b1111,0b1000,0b1110,0b1000,0b1111],'H':[0b1001,0b1001,0b1111,0b1001,0b1001],
+ 'I':[0b0111,0b0010,0b0010,0b0010,0b0111],'K':[0b1001,0b1010,0b1100,0b1010,0b1001],
+ 'L':[0b1000,0b1000,0b1000,0b1000,0b1111],'M':[0b1001,0b1111,0b1111,0b1001,0b1001],
+ 'N':[0b1001,0b1101,0b1011,0b1001,0b1001],'O':[0b0110,0b1001,0b1001,0b1001,0b0110],
+ 'P':[0b1110,0b1001,0b1110,0b1000,0b1000],'R':[0b1110,0b1001,0b1110,0b1010,0b1001],
+ 'S':[0b0111,0b1000,0b0110,0b0001,0b1110],'T':[0b1111,0b0010,0b0010,0b0010,0b0010],
+ 'U':[0b1001,0b1001,0b1001,0b1001,0b0110],'Y':[0b1001,0b1001,0b0110,0b0010,0b0010],
+ ' ':[0,0,0,0,0],'!':[0b0010,0b0010,0b0010,0b0000,0b0010]
+};
+function drawChar(x,y,ch,col=BLACK){cx.fillStyle=col;const d=FONT[ch]||FONT[' '];for(let r=0;r<5;r++){const row=d[r];for(let c=0;c<4;c++) if((row>>(3-c))&1) cx.fillRect(x+c,y+r,1,1);}return 5}
+function drawText(x,y,s,col=BLACK){let px=x;for(const ch of s){px+=drawChar(px,y,ch,col)+1}}
+
+/* Harita */
+const mapW=20,mapH=16;
+const MAP=[
+ 1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,
+ 1,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,2,1,
+ 1,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,1,
+ 1,0,0,0,0,0,0,1,1,1,0,1,1,1,0,0,0,0,0,1,
+ 1,0,0,0,0,0,0,1,0,1,0,1,0,1,0,0,0,0,0,1,
+ 1,0,0,0,0,0,0,1,0,1,0,1,0,1,0,0,0,0,0,1,
+ 1,0,0,0,0,0,0,1,0,0,0,0,0,1,0,0,0,0,0,1,
+ 1,0,0,0,0,0,0,1,1,1,0,1,1,1,0,0,0,0,0,1,
+ 1,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,1,
+ 1,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,1,
+ 1,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,1,
+ 1,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,1,
+ 1,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,1,
+ 1,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,1,
+ 1,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,1,
+ 1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,
+];
+function tileAt(x,y){x|=0;y|=0;if(x<0||y<0||x>=mapW||y>=mapH) return 1;return MAP[y*mapW+x];}
+const doorCenters=[];for(let y=0;y<mapH;y++)for(let x=0;x<mapW;x++) if(MAP[y*mapW+x]===2) doorCenters.push({x:x+0.5,y:y+0.5});
+
+/* Durum */
+const P={x:3.5,y:2.5,a:0,hp:100,ammo:24};
+let flash=0,fireCD=0,gameOver=false,allCleared=false,paused=false;
+let foes=initFoes();
+function initFoes(){ return [
+  {x:6.5, y:3.5, t:'c', hp:20, cd:0},
+  {x:9.5, y:8.5, t:'h', hp:24, cd:0},
+  {x:14.5,y:5.5, t:'c', hp:20, cd:0},
+];}
+
+/* Girdi */
+const keys=new Set();
+addEventListener('keydown',e=>{
+  keys.add(e.key);
+  if(e.key===' ') e.preventDefault();
+  if(e.key==='d'||e.key==='D') pause(true);
+  if(e.key==='b'||e.key==='B') pause(false);
+  if(e.key==='r'||e.key==='R') resetGame();
+});
+addEventListener('keyup',e=>keys.delete(e.key));
+cv.addEventListener('pointerdown',()=>{ if(canFire()) shoot(); });
+for(const b of document.querySelectorAll('.btn')){
+  const code=b.dataset.k;
+  const down=(ev)=>{ 
+    if(code==='FIRE'){ if(canFire()) shoot(); }
+    else if(code==='D'){ pause(true); }
+    else if(code==='B'){ pause(false); }
+    else if(code==='R'){ resetGame(); }
+    else if(code==='E'){ keys.add('E'); setTimeout(()=>keys.delete('E'),60); }
+    else { keys.add(code); }
+    ev.preventDefault();
+  };
+  const up=()=>{ if(!['FIRE','D','B','R','E'].includes(code)) keys.delete(code); };
+  b.addEventListener('touchstart',down,{passive:false});
+  b.addEventListener('touchend',up);
+  b.addEventListener('pointerdown',down);
+  b.addEventListener('pointerup',up);
+  b.addEventListener('mousedown',down);
+  b.addEventListener('mouseup',up);
+  b.addEventListener('mouseleave',up);
+  b.addEventListener('pointercancel',up);
+}
+
+/* Yardımcılar */
+function norm(a){while(a<-Math.PI)a+=2*Math.PI;while(a>Math.PI)a-=2*Math.PI;return a}
+function LOS(ax,ay,bx,by){const dx=bx-ax,dy=by-ay,steps=Math.ceil(Math.hypot(dx,dy)*8);for(let i=1;i<=steps;i++){const x=ax+dx*i/steps,y=ay+dy*i/steps;if(tileAt(x,y)===1) return false;}return true}
+function nearDoor(){for(const d of doorCenters){if(Math.hypot(P.x-d.x,P.y-d.y)<0.6) return true;}return false}
+
+/* Ateş & AI */
+function canFire(){return !gameOver && !paused && fireCD<=0 && P.ammo>0}
+function shoot(){fireCD=10; P.ammo--; flash=4; hitScan(); beep(170,0.09,0.50,'square');}
+function hitScan(){
+  let best=null,bd=999;
+  for(const f of foes){
+    if(f.hp<=0) continue;
+    const dx=f.x-P.x,dy=f.y-P.y; const d=Math.hypot(dx,dy);
+    const ang=Math.atan2(dy,dx); const da=Math.abs(norm(ang-P.a));
+    if(da<FOV/4 && d<9 && LOS(P.x,P.y,f.x,f.y)){ if(d<bd){bd=d; best=f;} }
+  }
+  if(best){ best.hp -= (best.t==='h'?16:14); if(best.hp<0) best.hp=0; }
+}
+function foesAI(){
+  if(gameOver||paused) return;
+  let alive=0;
+  for(const f of foes){
+    if(f.hp>0) alive++;
+    f.cd=Math.max(0,f.cd-1);
+    const base=(f.t==='h'?160:120), jitter=((Math.random()*40)|0)-20;
+    const reset=Math.max(40, base + jitter);
+    if(f.hp>0 && LOS(f.x,f.y,P.x,P.y) && Math.hypot(f.x-P.x,f.y-P.y)<9){
+      if(f.cd===0){
+        P.hp=Math.max(0,P.hp-5);
+        beep(110,0.07,0.40,'triangle');
+        f.cd=reset;
+        if(P.hp===0){ gameOver=true; }
+      }
+    }
+  }
+  allCleared=(alive===0);
+}
+
+/* Raycasting */
+function cast(){
+  cx.fillStyle=BG; cx.fillRect(0,0,W,H);
+  drawText(Math.floor((W-('YIKIM 25'.length*6))/2),1,'YIKIM 25',BLACK);
+  for(let x=0;x<W;x++){
+    const camX=(2*x/W)-1;
+    const rayA=P.a+Math.atan(camX*Math.tan(FOV/2));
+    const rdx=Math.cos(rayA)||1e-6, rdy=Math.sin(rayA)||1e-6;
+
+    let mapX=P.x|0, mapY=P.y|0;
+    const dDX=Math.abs(1/rdx), dDY=Math.abs(1/rdy);
+    let stepX,stepY,sideDX,sideDY;
+
+    if(rdx<0){stepX=-1; sideDX=(P.x-mapX)*dDX;} else {stepX=1; sideDX=(mapX+1-P.x)*dDX;}
+    if(rdy<0){stepY=-1; sideDY=(P.y-mapY)*dDY;} else {stepY=1; sideDY=(mapY+1-P.y)*dDY;}
+
+    let hit=0, side=0, tile=0, guard=0;
+    while(!hit && guard<128){
+      if(sideDX<sideDY){ sideDX+=dDX; mapX+=stepX; side=0; }
+      else{ sideDY+=dDY; mapY+=stepY; side=1; }
+      tile=tileAt(mapX,mapY); if(tile>0) hit=1;
+      guard++;
+    }
+
+    let dist=(side===0?sideDX-dDX:sideDY-dDY); if(!(dist>0)) dist=0.0001;
+    zbuf[x]=dist;
+
+    const lineH=Math.min(H,(H/dist)|0), y0=(H-lineH)>>1;
+    cx.fillStyle=BLACK;
+    for(let y=0;y<lineH;y++){
+      const yy=y0+y;
+      let wallX=(side===0)?(P.y+dist*rdy):(P.x+dist*rdx); wallX-=Math.floor(wallX);
+      const seam=(wallX<0.08||wallX>0.92);
+      if(tile===2){ if(((x+y)&1)===0) cx.fillRect(x,yy,1,1); }
+      else if(seam || (side?((yy&1)===0):((yy&3)===0))) cx.fillRect(x,yy,1,1);
+    }
+  }
+}
+
+/* Sprites */
+function drawSprite(f){
+  if(f.hp<=0) return;
+  const dx=f.x-P.x,dy=f.y-P.y,dist=Math.hypot(dx,dy);
+  const ang=Math.atan2(dy,dx), rel=norm(ang-P.a);
+  if(Math.abs(rel)>FOV/2) return;
+  const sx=((rel/FOV)*W+W/2)|0, size=Math.min(H,(H/dist*0.9)|0), y0=(H-size)>>1, x0=sx-(size>>1);
+  for(let x=0;x<size;x++){
+    const col=x0+x; if(col<0||col>=W) continue; if(dist>zbuf[col]) continue;
+    for(let y=0;y<size;y++){
+      const yy=y0+y; if(yy<0||yy>=H) continue;
+      const nx=(x/(size-1))*2-1, ny=(y/(size-1))*2-1;
+      let draw=false;
+      const tri = ny <= 0.9 && ny >= -0.9 && Math.abs(nx) <= (0.1 + (ny+1.0)*0.55);
+      const bar = Math.abs(ny+0.1) < 0.1 && Math.abs(nx) < 0.6;
+      const legGap = (ny>0.45 && Math.abs(nx)<0.18);
+      draw = (tri || bar) && !legGap;
+      if(f.t==='h' && ny<-0.6 && ((nx<-0.45 && ny>-0.9) || (nx>0.45 && ny>-0.9))) draw=true;
+      if(draw){ cx.fillStyle=BLACK; cx.fillRect(col,yy,1,1); }
+    }
+  }
+}
+
+/* HUD */
+function drawGun(){
+  if(gameOver) return;
+  cx.fillStyle=BLACK;
+  if(flash>0){ const w=14,h=8,x0=(W>>1)-(w>>1),y0=H-h-1; for(let y=0;y<h;y++){const span=(y>>1); for(let x=span;x<w-span;x++) cx.fillRect(x0+x,y0+y,1,1);} }
+  else{ const w=12,h=10,x0=(W>>1)-(w>>1),y0=H-h; for(let y=0;y<h;y++) for(let x=0;x<w;x++) if(y>=x/3 && y>=(w-1-x)/3) cx.fillRect(x0+x,y0+y,1,1); }
+}
+function drawHUD(){
+  drawText(1,H-7,'M:'+P.ammo,BLACK);
+  const hp='C:'+P.hp; drawText(W-(hp.length*6)-1,H-7,hp,BLACK);
+  if(allCleared && !gameOver) drawText(18,10,'KAPI: E',BLACK);
+}
+function minimap(){
+  const sx=1,sy=8;
+  for(let y=0;y<mapH;y++) for(let x=0;x<mapW;x++){
+    const t=MAP[y*mapW+x];
+    if(t===1) cx.fillRect(sx+x,sy+y,1,1);
+    if(t===2){ cx.fillRect(sx+x-1,sy+y,1,1); cx.fillRect(sx+x+1,sy+y,1,1); cx.fillRect(sx+x,sy+y-1,1,1); cx.fillRect(sx+x,sy+y+1,1,1); }
+  }
+  cx.fillRect(sx+(P.x|0), sy+(P.y|0), 1,1);
+  for(const f of foes){
+    if(f.hp>0){
+      const fx=sx+(f.x|0), fy=sy+(f.y|0);
+      cx.fillRect(fx,fy,1,1); cx.fillRect(fx+1,fy,1,1);
+      cx.fillRect(fx,fy+1,1,1); cx.fillRect(fx+1,fy+1,1,1);
+    }
+  }
+}
+
+/* Pause & Reset */
+function pause(state){ if(gameOver) return; paused=state; beep(state?300:380,0.08,0.35,'sine'); }
+function resetGame(){
+  P.x=3.5; P.y=2.5; P.a=0; P.hp=100; P.ammo=24;
+  foes=initFoes();
+  flash=0; fireCD=0; gameOver=false; allCleared=false; paused=false;
+  beep(520,0.12,0.45,'square');
+}
+
+/* Hareket & Etkileşim */
+function tryMove(nx,ny){ if(gameOver||paused) return; if(tileAt(nx,ny)!==1){ P.x=nx; P.y=ny; } }
+function move(){
+  if(gameOver||paused) return;
+  if(keys.has('ArrowLeft')||keys.has('4')) P.a-=ROT;
+  if(keys.has('ArrowRight')||keys.has('6')) P.a+=ROT;
+  const dx=Math.cos(P.a),dy=Math.sin(P.a);
+  if(keys.has('ArrowUp')||keys.has('2')) tryMove(P.x+dx*MOVE,P.y+dy*MOVE);
+  if(keys.has('ArrowDown')||keys.has('8')) tryMove(P.x-dx*MOVE,P.y-dy*MOVE);
+  if((keys.has(' ')||keys.has('Enter'))&&canFire()) shoot();
+  if((keys.has('e')||keys.has('E')) && allCleared && nearDoor()){ gameOver=true; beep(520,0.22,0.50,'sine'); }
+}
+
+/* Döngü */
+function loop(){
+  move(); foesAI();
+
+  if(gameOver){
+    cx.fillStyle=BLACK; cx.fillRect(0,0,W,H);
+    const txt='HER SEY BITTI!'; const w=txt.length*6, x=Math.max(0,(W-w)>>1);
+    drawText(x,22,txt,WHITE);
+  }else{
+    cast();
+    foes.sort((a,b)=>Math.hypot(b.x-P.x,b.y-P.y)-Math.hypot(a.x-P.x,a.y-P.y));
+    for(const f of foes) drawSprite(f);
+    drawGun(); minimap(); drawHUD();
+
+    if(paused){
+      cx.fillStyle='rgba(0,0,0,0.5)'; cx.fillRect(0,0,W,H);
+      const msg='DURAKLATILDI'; const w=msg.length*6, x=Math.max(0,(W-w)>>1);
+      drawText(x,22,msg,WHITE);
+      drawText(14,30,'Devam: B',WHITE);
+      drawText(14,36,'Sifirla: R',WHITE);
+    }
+  }
+  if(fireCD>0) fireCD--; if(flash>0) flash--;
+  requestAnimationFrame(loop);
+}
+loop();
+</script>
+</body>
+</html>
